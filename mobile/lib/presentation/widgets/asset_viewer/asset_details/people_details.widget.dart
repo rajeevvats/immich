@@ -9,7 +9,6 @@ import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/theme_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/widgets/images/remote_image_provider.dart';
-import 'package:immich_mobile/presentation/widgets/people/person_edit_name_modal.widget.dart';
 import 'package:immich_mobile/providers/infrastructure/people.provider.dart';
 import 'package:immich_mobile/providers/routes.provider.dart';
 import 'package:immich_mobile/routing/router.dart';
@@ -29,18 +28,6 @@ class PeopleDetails extends ConsumerWidget {
     }
 
     final peopleFuture = ref.watch(peopleAssetProvider(asset.id));
-
-    Future<void> showNameEditModal(Person person) async {
-      await showDialog(
-        context: context,
-        useRootNavigator: false,
-        builder: (BuildContext context) {
-          return PersonNameEditForm(person: person);
-        },
-      );
-
-      ref.invalidate(peopleAssetProvider(asset.id));
-    }
 
     return peopleFuture.when(
       data: (people) {
@@ -71,14 +58,37 @@ class PeopleDetails extends ConsumerWidget {
                           final previousRouteArgs = previousRouteData?.arguments;
 
                           // Prevent circular navigation
-                          if (previousRouteArgs is PersonRouteArgs && previousRouteArgs.person.id == person.id) {
+                          if (previousRouteArgs is PersonRouteArgs && previousRouteArgs.initialPerson.id == person.id) {
                             context.back();
                             return;
                           }
                           ContextHelper(context).pop();
-                          unawaited(context.pushRoute(PersonRoute(person: person)));
+                          unawaited(context.pushRoute(PersonRoute(initialPerson: person)));
                         },
-                        onNameTap: () => showNameEditModal(person),
+                        onNameTap: () async {
+                          // Needs to be before the modal, as this overwrites the previousRouteDataProvider
+                          final previousRouteData = ref.read(previousRouteDataProvider);
+                          final previousRouteArgs = previousRouteData?.arguments;
+                          final previousPersonId = previousRouteArgs is PersonRouteArgs
+                              ? previousRouteArgs.initialPerson.id
+                              : null;
+
+                          final Person? newPerson = await showNameEditModal(context, person);
+
+                          // If the name edit resulted in a new person (e.g. from merging)
+                          // And if we are currently nested below the drift person page if said
+                          // old person id, we need to pop, otherwise the timeline provider complains
+                          // and the asset viewer goes black
+                          // TODO: Preferably we would replace the timeline provider, and let it listen to the new person id (Relevant function is the ```TimelineService person(String userId, String personId)``` in timeline.service.dart)
+                          if (newPerson != null &&
+                              newPerson.id != person.id &&
+                              previousPersonId == person.id &&
+                              context.mounted) {
+                            await context.maybePop();
+                          }
+
+                          ref.invalidate(peopleAssetProvider(asset.id));
+                        },
                       ),
                   ],
                 ),

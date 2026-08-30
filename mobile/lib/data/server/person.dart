@@ -21,6 +21,10 @@ class PersonApiRepository extends ApiRepository {
     return _toPerson(response);
   }
 
+  Future<List<BulkIdResponseDto>?> merge(String targetId, List<String> mergeIds) async {
+    return await checkNull(_api.mergePerson(targetId, MergePersonDto(ids: mergeIds)));
+  }
+
   static Person _toPerson(PersonResponseDto dto) =>
       .new(birthDate: dto.birthDate, id: dto.id, name: dto.name, updatedAt: dto.updatedAt.orElse(null));
 }

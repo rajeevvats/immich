@@ -153,6 +153,6 @@ class DeepLinkService {
       return null;
     }
 
-    return PersonRoute(person: person);
+    return PersonRoute(initialPerson: person);
   }
 }
