@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:immich_mobile/data/db/main/database.dart';
+import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/asset.service.dart';
 import 'package:immich_mobile/domain/services/store.service.dart';
@@ -12,6 +15,8 @@ import 'package:mocktail/mocktail.dart';
 
 import '../../infrastructure/repository.mock.dart';
 import '../../repository.mocks.dart';
+import '../factories/local_asset_factory.dart';
+import '../factories/remote_asset_factory.dart';
 import '../mocks.dart';
 
 void main() {
@@ -53,6 +58,129 @@ void main() {
 
   tearDown(() async {
     await Store.delete(StoreKey.manageLocalMediaAndroid);
+  });
+
+  group('AssetService.watchAsset', () {
+    test('prefers remote and emits null only after linked local and remote assets disappear', () async {
+      final localAsset = LocalAssetFactory.create();
+      final remoteAsset = RemoteAssetFactory.create();
+      final linkedLocalAsset = localAsset.copyWith(remoteId: remoteAsset.id);
+      final updatedRemoteAsset = remoteAsset.copyWith(isFavorite: true);
+      final localUpdates = StreamController<LocalAsset?>(sync: true);
+      final remoteUpdates = StreamController<RemoteAsset?>(sync: true);
+      addTearDown(localUpdates.close);
+      addTearDown(remoteUpdates.close);
+      when(() => mocks.localAsset.repo.watch(localAsset.id)).thenAnswer((_) => localUpdates.stream);
+      when(() => remoteRepository.watch(remoteAsset.id)).thenAnswer((_) => remoteUpdates.stream);
+      final updates = StreamIterator(sut.watchAsset(localAsset));
+      addTearDown(updates.cancel);
+
+      localUpdates.add(localAsset);
+      expect(await updates.moveNext(), isTrue);
+      expect(updates.current, localAsset);
+
+      final promoted = updates.moveNext();
+      localUpdates.add(linkedLocalAsset);
+      await untilCalled(() => remoteRepository.watch(remoteAsset.id));
+      remoteUpdates.add(remoteAsset);
+      expect(await promoted, isTrue);
+      expect(updates.current, remoteAsset);
+
+      final remoteOnly = updates.moveNext();
+      localUpdates.add(null);
+      await pumpEventQueue();
+      remoteUpdates.add(updatedRemoteAsset);
+      expect(await remoteOnly, isTrue);
+      expect(updates.current, updatedRemoteAsset);
+
+      final absent = updates.moveNext();
+      remoteUpdates.add(null);
+      expect(await absent, isTrue);
+      expect(updates.current, isNull);
+
+      verify(() => remoteRepository.watch(remoteAsset.id)).called(1);
+    });
+
+    test('falls back to linked local when the watched remote asset disappears', () async {
+      final localAsset = LocalAssetFactory.create();
+      final remoteAsset = RemoteAssetFactory.create(localId: localAsset.id);
+      final updatedLocalAsset = localAsset.copyWith(isFavorite: true);
+      final localUpdates = StreamController<LocalAsset?>(sync: true);
+      final remoteUpdates = StreamController<RemoteAsset?>(sync: true);
+      addTearDown(localUpdates.close);
+      addTearDown(remoteUpdates.close);
+      when(() => mocks.localAsset.repo.watch(localAsset.id)).thenAnswer((_) => localUpdates.stream);
+      when(() => remoteRepository.watch(remoteAsset.id)).thenAnswer((_) => remoteUpdates.stream);
+      final updates = StreamIterator(sut.watchAsset(remoteAsset));
+      addTearDown(updates.cancel);
+
+      final initial = updates.moveNext();
+      await untilCalled(() => mocks.localAsset.repo.watch(localAsset.id));
+      remoteUpdates.add(remoteAsset);
+      expect(await initial.timeout(const Duration(seconds: 1)), isTrue);
+      expect(updates.current, remoteAsset);
+
+      localUpdates.add(localAsset);
+      final localFallback = updates.moveNext();
+      remoteUpdates.add(null);
+      expect(await localFallback, isTrue);
+      expect(updates.current, localAsset);
+
+      final localUpdate = updates.moveNext();
+      localUpdates.add(updatedLocalAsset);
+      expect(await localUpdate, isTrue);
+      expect(updates.current, updatedLocalAsset);
+
+      final absent = updates.moveNext();
+      localUpdates.add(null);
+      expect(await absent, isTrue);
+      expect(updates.current, isNull);
+
+      verify(() => mocks.localAsset.repo.watch(localAsset.id)).called(1);
+    });
+
+    test('waits for the linked asset before emitting null for a missing primary asset', () async {
+      final localAsset = LocalAssetFactory.create();
+      final remoteAsset = RemoteAssetFactory.create(localId: localAsset.id);
+      final localUpdates = StreamController<LocalAsset?>(sync: true);
+      final remoteUpdates = StreamController<RemoteAsset?>(sync: true);
+      addTearDown(localUpdates.close);
+      addTearDown(remoteUpdates.close);
+      when(() => mocks.localAsset.repo.watch(localAsset.id)).thenAnswer((_) => localUpdates.stream);
+      when(() => remoteRepository.watch(remoteAsset.id)).thenAnswer((_) => remoteUpdates.stream);
+      final updates = StreamIterator(sut.watchAsset(remoteAsset));
+      addTearDown(updates.cancel);
+
+      final initial = updates.moveNext();
+      await untilCalled(() => mocks.localAsset.repo.watch(localAsset.id));
+      remoteUpdates.add(null);
+      localUpdates.add(localAsset);
+
+      expect(await initial, isTrue);
+      expect(updates.current, localAsset);
+    });
+
+    test('does not emit an already linked local asset before its remote asset', () async {
+      final remoteAsset = RemoteAssetFactory.create();
+      final localAsset = LocalAssetFactory.create(remoteId: remoteAsset.id);
+      final localUpdates = StreamController<LocalAsset?>(sync: true);
+      final remoteUpdates = StreamController<RemoteAsset?>(sync: true);
+      addTearDown(localUpdates.close);
+      addTearDown(remoteUpdates.close);
+      when(() => mocks.localAsset.repo.watch(localAsset.id)).thenAnswer((_) => localUpdates.stream);
+      when(() => remoteRepository.watch(remoteAsset.id)).thenAnswer((_) => remoteUpdates.stream);
+      final updates = StreamIterator(sut.watchAsset(localAsset));
+      addTearDown(updates.cancel);
+
+      final initial = updates.moveNext();
+      await untilCalled(() => remoteRepository.watch(remoteAsset.id));
+      localUpdates.add(localAsset);
+      await pumpEventQueue();
+      remoteUpdates.add(remoteAsset);
+
+      expect(await initial, isTrue);
+      expect(updates.current, remoteAsset);
+    });
   });
 
   group('AssetService.updateDateTime', () {
